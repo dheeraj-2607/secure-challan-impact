@@ -1,0 +1,10 @@
+{
+  "description": "Delivers a clean, user-friendly interface focused on core functionalities to enhance productivity without distractions or unnecessary content.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
