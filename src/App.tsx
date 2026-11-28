@@ -77,6 +77,7 @@ export default function App() {
   if (view.name === 'admin') {
     return (
       <Admin
+        user={user}
         onBack={goToDashboard}
         onView={id => setView({ name: 'detail', id })}
       />

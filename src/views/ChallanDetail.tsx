@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  getChallan, saveChallan, checkOverdue, pushEvent,
-  type Challan, type User, STATUS_LABELS, STATUS_COLORS,
+  getChallan, saveChallan, canAccessChallan, checkOverdue, pushEvent,
+  getUserCaseRole, type Challan, type User, STATUS_LABELS, STATUS_COLORS,
 } from '../lib/store';
 
 interface Props {
@@ -38,6 +38,8 @@ const ACTION_EVENT_LABELS: Record<string, string> = {
   CREATED: 'Challan Created',
   ACCEPTED: 'Accepted by Responder',
   REJECTED: 'Rejected by Responder',
+  CHANGE_REQUESTED: 'Changes Requested',
+  RESUBMITTED: 'Invitation Resubmitted',
   EVIDENCE_ADDED: 'Evidence Added',
   UNDER_RESOLUTION: 'Marked Under Resolution',
   RESOLUTION_SUBMITTED: 'Resolution Submitted',
@@ -50,18 +52,22 @@ const ACTION_EVENT_LABELS: Record<string, string> = {
 
 export default function ChallanDetail({ id, user, onBack }: Props) {
   const [challan, setChallan] = useState<Challan | null>(null);
-  const [party, setParty] = useState<'creator' | 'responder'>('creator');
   const [evidenceNote, setEvidenceNote] = useState('');
   const [updateNote, setUpdateNote] = useState('');
   const [toast, setToast] = useState('');
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const load = useCallback(() => {
     const c = getChallan(id);
     if (!c) return;
+    if (!canAccessChallan(c, user)) {
+      setAccessDenied(true);
+      return;
+    }
     const updated = checkOverdue(c);
     if (updated.status !== c.status) saveChallan(updated);
     setChallan(updated);
-  }, [id]);
+  }, [id, user]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -72,7 +78,9 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
 
   const applyTransition = (action: string, newStatus: Challan['status'], note?: string) => {
     if (!challan) return;
-    const actor = party === 'creator' ? challan.creatorName : challan.responderName;
+    const actor = participantRole
+      ? party === 'creator' ? challan.creatorName : challan.responderName
+      : user.name;
     let updated = { ...challan, status: newStatus, updatedAt: new Date().toISOString() };
     updated = pushEvent(updated, actor, action, note);
     saveChallan(updated);
@@ -101,8 +109,18 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
     showToast('Note added');
   };
 
-  const countdownActive = challan ? ['ACTIVE', 'UNDER_RESOLUTION', 'AWAITING_CONFIRMATION'].includes(challan.status) : false;
+  const countdownActive = challan ? ['ACTIVE', 'UNDER_RESOLUTION'].includes(challan.status) : false;
   const countdown = useCountdown(challan?.deadline || '', countdownActive);
+
+  if (accessDenied) return (
+    <div className="min-h-full bg-slate-50 flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-6 text-center max-w-sm">
+        <div className="text-slate-800 text-sm font-semibold">Access denied</div>
+        <p className="text-slate-500 text-xs mt-1 mb-4">Enter the valid 5-character Access ID from your dashboard and ensure the invitation belongs to your account.</p>
+        <button onClick={onBack} className="text-sm text-[#1e3a5f] hover:underline font-medium">Return to dashboard</button>
+      </div>
+    </div>
+  );
 
   if (!challan) return (
     <div className="min-h-full bg-slate-50 flex items-center justify-center">
@@ -110,9 +128,18 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
     </div>
   );
 
+  const elevated = user.permissions.some(p => p === 'admin' || p === 'reviewer');
+  const participantRole = getUserCaseRole(challan, user);
+  const party: 'creator' | 'responder' = challan.responderIdentifier === user.email ? 'responder' : 'creator';
   const isOverdue = challan.status === 'OVERDUE';
   const isActive = ['ACTIVE', 'UNDER_RESOLUTION', 'OVERDUE'].includes(challan.status);
-  const canAct = !['CLOSED', 'RESOLVED'].includes(challan.status);
+  const canAct = !!participantRole && !['CLOSED', 'RESOLVED'].includes(challan.status);
+  const isCreator = party === 'creator';
+
+  const copyId = async () => {
+    await navigator.clipboard.writeText(challan.accessId);
+    showToast('Access ID copied');
+  };
 
   return (
     <div className="min-h-full bg-slate-50 flex flex-col">
@@ -124,7 +151,7 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
           </svg>
         </button>
         <div className="flex-1">
-          <div className="font-mono text-xs text-blue-200">{challan.id}</div>
+          <div className="font-mono text-xs text-blue-200">SAC ID: {challan.id}</div>
           <div className="font-semibold font-display text-sm truncate">{challan.title}</div>
         </div>
         <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${STATUS_COLORS[challan.status]}`}>
@@ -132,23 +159,12 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
         </span>
       </header>
 
-      {/* Party toggle banner */}
+      {/* Case role banner */}
       <div className="bg-slate-100 border-b border-slate-200 px-4 py-2 flex items-center gap-3">
-        <span className="text-xs text-slate-500">Acting as:</span>
-        <div className="flex gap-1">
-          {(['creator', 'responder'] as const).map(p => (
-            <button
-              key={p}
-              onClick={() => setParty(p)}
-              className={`text-xs px-2.5 py-1 rounded font-medium transition-colors ${
-                party === p ? 'bg-[#1e3a5f] text-white' : 'bg-white text-slate-600 border border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              {p === 'creator' ? `${challan.creatorName} (Creator)` : `${challan.responderName} (Responder)`}
-            </button>
-          ))}
-        </div>
-        <span className="text-xs text-slate-400 ml-auto hidden sm:block">Demo: switch parties to simulate both sides</span>
+        <span className="text-xs text-slate-500">{elevated && !participantRole ? 'Viewing as:' : 'Your role:'}</span>
+        <span className="text-xs px-2.5 py-1 rounded font-medium bg-[#1e3a5f] text-white">
+          {participantRole === 'provider' ? 'Service Provider' : participantRole === 'customer' ? 'Customer' : elevated ? 'Platform oversight' : 'Participant'}
+        </span>
       </div>
 
       {/* Toast */}
@@ -161,6 +177,24 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-5 grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Left column — details */}
         <div className="lg:col-span-2 space-y-4">
+          {isCreator && ['AWAITING_CONFIRMATION', 'CHANGE_REQUESTED'].includes(challan.status) && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+              <div className="text-xs font-semibold text-blue-700 uppercase tracking-wide">Share the Challan Access ID</div>
+              <p className="text-xs text-blue-700/80 mt-1">
+                Send it only to {challan.responderName}.
+                {challan.invitationExpiresAt && ` The invitation expires ${new Date(challan.invitationExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}.`}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 mt-3">
+                <div className="flex-1 bg-white border border-blue-200 rounded-lg px-3 py-2">
+                  <div className="text-[10px] text-slate-400 uppercase tracking-wide">5-character Access ID</div>
+                  <code className="text-lg tracking-[0.2em] font-bold text-slate-800">{challan.accessId}</code>
+                </div>
+                <button onClick={copyId} className="px-4 py-2.5 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors">Copy Access ID</button>
+              </div>
+              <div className="mt-2 text-xs text-blue-700/70">SAC record ID: <span className="font-mono">{challan.id}</span></div>
+            </div>
+          )}
+
           {/* Deadline countdown */}
           <div className={`rounded-xl border p-4 ${
             isOverdue
@@ -202,11 +236,15 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
                 <div className="text-slate-800 mt-0.5 font-semibold">{challan.currency}{challan.amount.toLocaleString()}</div>
               </div>
               <div>
-                <div className="text-xs text-slate-500 uppercase tracking-wide font-medium">Filed by</div>
+                <div className="text-xs text-slate-500 uppercase tracking-wide font-medium">
+                  {challan.creatorRole === 'provider' ? 'Service Provider' : 'Customer'}
+                </div>
                 <div className="text-slate-800 mt-0.5">{challan.creatorName}</div>
               </div>
               <div>
-                <div className="text-xs text-slate-500 uppercase tracking-wide font-medium">Against</div>
+                <div className="text-xs text-slate-500 uppercase tracking-wide font-medium">
+                  {challan.responderRole === 'customer' ? 'Customer' : 'Service Provider'}
+                </div>
                 <div className="text-slate-800 mt-0.5">{challan.responderName}</div>
               </div>
             </div>
@@ -214,6 +252,12 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
               <div className="text-xs text-slate-500 uppercase tracking-wide font-medium mb-1">Description</div>
               <p className="text-sm text-slate-700 leading-relaxed">{challan.description}</p>
             </div>
+            {challan.terms && (
+              <div>
+                <div className="text-xs text-slate-500 uppercase tracking-wide font-medium mb-1">Proposed Terms</div>
+                <p className="text-sm text-slate-700 leading-relaxed">{challan.terms}</p>
+              </div>
+            )}
           </div>
 
           {/* Evidence */}
@@ -280,7 +324,17 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
           {/* Actions */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
             <div className="text-xs text-slate-500 uppercase tracking-wide font-medium mb-3">Actions</div>
-            <ActionButtons challan={challan} party={party} onTransition={applyTransition} />
+            {participantRole || user.permissions.includes('admin') ? (
+              <ActionButtons
+                challan={challan}
+                party={party}
+                isParticipant={!!participantRole}
+                isAdmin={user.permissions.includes('admin')}
+                onTransition={applyTransition}
+              />
+            ) : (
+              <p className="text-xs text-slate-400">Review-only access.</p>
+            )}
           </div>
 
           {/* Timeline */}
@@ -310,9 +364,11 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
   );
 }
 
-function ActionButtons({ challan, party, onTransition }: {
+function ActionButtons({ challan, party, isParticipant, isAdmin, onTransition }: {
   challan: Challan;
   party: 'creator' | 'responder';
+  isParticipant: boolean;
+  isAdmin: boolean;
   onTransition: (action: string, status: Challan['status'], note?: string) => void;
 }) {
   const { status } = challan;
@@ -330,11 +386,16 @@ function ActionButtons({ challan, party, onTransition }: {
     </button>
   );
 
-  // AWAITING_CONFIRMATION — responder can accept or reject
+  if (!isParticipant && status !== 'ESCALATED') {
+    return <p className="text-xs text-slate-400">Admin action is available after a case is escalated.</p>;
+  }
+
+  // AWAITING_CONFIRMATION — invited participant can accept, reject, or request changes
   if (status === 'AWAITING_CONFIRMATION' && party === 'responder') return (
     <>
       {btn('Accept Challan', 'ACCEPTED', 'ACTIVE', `${challan.responderName} accepted the challan. Deadline countdown started.`, 'primary')}
       {btn('Reject Challan', 'REJECTED', 'CLOSED', `${challan.responderName} rejected the challan.`, 'danger')}
+      {btn('Request Changes', 'CHANGE_REQUESTED', 'CHANGE_REQUESTED', `${challan.responderName} requested changes before accepting.`)}
     </>
   );
 
@@ -342,6 +403,17 @@ function ActionButtons({ challan, party, onTransition }: {
   if (status === 'AWAITING_CONFIRMATION' && party === 'creator') return (
     <>{btn('Withdraw Challan', 'CLOSED', 'CLOSED', 'Withdrawn by creator before confirmation.', 'danger')}</>
   );
+
+  if (status === 'CHANGE_REQUESTED' && party === 'creator') return (
+    <>
+      {btn('Resubmit for Review', 'RESUBMITTED', 'AWAITING_CONFIRMATION', 'Creator resubmitted the invitation for review.', 'primary')}
+      {btn('Withdraw Challan', 'CLOSED', 'CLOSED', 'Withdrawn by creator after changes were requested.', 'danger')}
+    </>
+  );
+
+  if (status === 'CHANGE_REQUESTED') {
+    return <p className="text-xs text-slate-400">Waiting for the customer to revise and resubmit.</p>;
+  }
 
   // ACTIVE — creator can mark under resolution; responder can submit resolution
   if (status === 'ACTIVE') {
@@ -374,13 +446,17 @@ function ActionButtons({ challan, party, onTransition }: {
     );
   }
 
-  // ESCALATED — admin/creator can close
-  if (status === 'ESCALATED') return (
+  // ESCALATED — authorized administrators can resolve or close
+  if (status === 'ESCALATED' && isAdmin) return (
     <>
       {btn('Mark Resolved', 'RESOLVED', 'RESOLVED', 'Admin-reviewed and marked resolved.', 'primary')}
       {btn('Close Case', 'CLOSED', 'CLOSED', 'Case closed by admin after review.')}
     </>
   );
+
+  if (status === 'ESCALATED') {
+    return <p className="text-xs text-slate-400">Awaiting administrator review.</p>;
+  }
 
   // RESOLVED — creator can close
   if (status === 'RESOLVED' && party === 'creator') return (

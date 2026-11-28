@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { generateId, saveChallan, pushEvent, normalize, isEmail, isPhone, type User, type Challan, CATEGORIES } from '../lib/store';
+import { generateId, generateAccessId, saveChallan, pushEvent, findStoredUser, normalize, isEmail, type User, type Challan } from '../lib/store';
 
 interface Props {
   user: User;
@@ -9,13 +9,10 @@ interface Props {
 
 export default function CreateChallan({ user, onCreated, onBack }: Props) {
   const [form, setForm] = useState({
-    title: '',
-    category: CATEGORIES[0],
+    serviceDetails: '',
     description: '',
     amount: '',
-    currency: '₹',
-    responderName: '',
-    responderContact: '', // phone or email — used to link provider
+    providerEmail: '',
     deadline: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -29,19 +26,18 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
 
   const validate = () => {
     const e: Record<string, string> = {};
-    if (!form.title.trim()) e.title = 'Title is required';
+    if (!form.serviceDetails.trim()) e.serviceDetails = 'Tell us which service this is about';
     if (!form.description.trim()) e.description = 'Description is required';
-    if (!form.responderName.trim()) e.responderName = 'Provider name is required';
-    if (!form.responderContact.trim()) {
-      e.responderContact = "Provider's phone or email is required";
+    if (wordCount(form.description) > 50) e.description = 'Keep the description to 50 words or fewer';
+    if (!form.providerEmail.trim()) {
+      e.providerEmail = "Service provider's email is required";
     } else {
-      const raw = form.responderContact.trim();
-      if (!isEmail(raw) && !isPhone(raw.replace(/\s/g, ''))) {
-        e.responderContact = 'Enter a valid 10-digit mobile number or email';
-      }
+      const raw = form.providerEmail.trim();
+      if (!isEmail(raw)) e.providerEmail = 'Enter a valid email address';
+      if (normalize(raw) === user.email) e.providerEmail = 'Enter the service provider’s email';
     }
     if (!form.deadline) e.deadline = 'Deadline is required';
-    if (form.amount && isNaN(Number(form.amount))) e.amount = 'Amount must be a number';
+    if (form.amount && (isNaN(Number(form.amount)) || Number(form.amount) < 0)) e.amount = 'Enter a valid amount';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -51,19 +47,26 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
     if (!validate()) return;
 
     const id = generateId();
+    const accessId = generateAccessId();
     const now = new Date().toISOString();
+    const providerEmail = normalize(form.providerEmail);
+    const provider = findStoredUser(providerEmail);
     let c: Challan = {
       id,
-      title: form.title.trim(),
-      category: form.category,
+      accessId,
+      title: form.serviceDetails.trim(),
+      category: 'Service Dispute',
       description: form.description.trim(),
       amount: form.amount ? Number(form.amount) : 0,
-      currency: form.currency,
+      currency: '₹',
       creatorId: user.id,
       creatorName: user.name,
       creatorIdentifier: user.identifier,
-      responderName: form.responderName.trim(),
-      responderIdentifier: normalize(form.responderContact),
+      creatorRole: 'customer',
+      responderName: provider?.name || 'Service Provider',
+      responderIdentifier: providerEmail,
+      responderRole: 'provider',
+      invitationExpiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
       status: 'AWAITING_CONFIRMATION',
       deadline: form.deadline,
       evidence: [],
@@ -72,7 +75,7 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
       updatedAt: now,
     };
     c = pushEvent(c, user.name, 'CREATED',
-      `Challan filed against ${form.responderName.trim()}. Awaiting their confirmation.`);
+      `Customer created the challan and invited the service provider to review it.`);
     saveChallan(c);
     onCreated(id);
   };
@@ -101,88 +104,60 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
             Create Service Assurance Challan
           </h1>
           <p className="text-sm text-slate-500 mb-6">
-            A unique ID (SAC-YYYY-MMDD-NNN) is generated automatically. The provider receives this
-            challan via their registered phone or email.
+            Add the essentials below. Most customers finish this form in 5–10 minutes.
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-5">
-            <Field label="Issue Title" error={errors.title} required>
+            <Field label="Service details" error={errors.serviceDetails} required>
               <input
                 type="text"
-                value={form.title}
-                onChange={e => set('title', e.target.value)}
-                placeholder="e.g. UPI Payment Not Received"
-                className={inp(errors.title)}
+                value={form.serviceDetails}
+                onChange={e => set('serviceDetails', e.target.value)}
+                placeholder="e.g. Mobile phone repair"
+                className={inp(errors.serviceDetails)}
               />
+              <p className="text-xs text-slate-400 mt-1">Name the service or transaction involved.</p>
             </Field>
 
-            <Field label="Category" error="">
-              <select value={form.category} onChange={e => set('category', e.target.value)} className={inp('')}>
-                {CATEGORIES.map(c => <option key={c}>{c}</option>)}
-              </select>
-            </Field>
-
-            <Field label="Description" error={errors.description} required>
+            <Field label="Brief issue description" error={errors.description} required>
               <textarea
                 value={form.description}
                 onChange={e => set('description', e.target.value)}
-                rows={4}
-                placeholder="Describe what happened, when it occurred, and what resolution you expect..."
+                rows={3}
+                placeholder="Briefly explain what went wrong and what outcome you expect."
                 className={inp(errors.description) + ' resize-none'}
               />
+              <div className={`text-xs mt-1 text-right ${wordCount(form.description) > 50 ? 'text-red-600 font-medium' : 'text-slate-400'}`}>
+                {wordCount(form.description)} / 50 words
+              </div>
             </Field>
 
-            <div className="grid grid-cols-2 gap-4">
-              <Field label="Currency" error="">
-                <select value={form.currency} onChange={e => set('currency', e.target.value)} className={inp('')}>
-                  <option value="₹">₹ INR</option>
-                  <option value="$">$ USD</option>
-                  <option value="€">€ EUR</option>
-                </select>
-              </Field>
-              <Field label="Amount (optional)" error={errors.amount}>
+            <Field label="Amount (optional)" error={errors.amount}>
+              <div className="relative">
+                <span className="absolute left-3 top-2.5 text-sm text-slate-500">₹</span>
                 <input
-                  type="text"
+                  type="number"
+                  min="0"
                   value={form.amount}
                   onChange={e => set('amount', e.target.value)}
-                  placeholder="e.g. 3000"
-                  className={inp(errors.amount)}
+                  placeholder="0"
+                  className={inp(errors.amount) + ' pl-7'}
                 />
-              </Field>
-            </div>
-
-            {/* Divider */}
-            <div className="border-t border-slate-100 pt-1">
-              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4">
-                Service Provider Details
-              </p>
-              <div className="space-y-4">
-                <Field label="Provider / Business Name" error={errors.responderName} required>
-                  <input
-                    type="text"
-                    value={form.responderName}
-                    onChange={e => set('responderName', e.target.value)}
-                    placeholder="e.g. TechStore Idukki"
-                    className={inp(errors.responderName)}
-                  />
-                </Field>
-
-                <Field label="Provider's Phone or Email" error={errors.responderContact} required>
-                  <input
-                    type="text"
-                    value={form.responderContact}
-                    onChange={e => set('responderContact', e.target.value)}
-                    placeholder="9876543210 or provider@example.com"
-                    className={inp(errors.responderContact)}
-                  />
-                  <p className="text-xs text-slate-400 mt-1">
-                    The provider uses this to sign in and see this challan.
-                  </p>
-                </Field>
               </div>
-            </div>
+            </Field>
 
-            <Field label="Resolution Deadline" error={errors.deadline} required>
+            <Field label="Service provider email" error={errors.providerEmail} required>
+              <input
+                type="email"
+                value={form.providerEmail}
+                onChange={e => set('providerEmail', e.target.value)}
+                placeholder="provider@example.com"
+                className={inp(errors.providerEmail)}
+              />
+              <p className="text-xs text-slate-400 mt-1">The 5-character Access ID will only work for this email address.</p>
+            </Field>
+
+            <Field label="Expected resolution deadline" error={errors.deadline} required>
               <input
                 type="date"
                 value={form.deadline}
@@ -204,7 +179,7 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
                 type="submit"
                 className="flex-1 py-2.5 px-4 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors"
               >
-                Submit Challan
+                Create Challan
               </button>
             </div>
           </form>
@@ -212,6 +187,10 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
       </main>
     </div>
   );
+}
+
+function wordCount(value: string) {
+  return value.trim() ? value.trim().split(/\s+/).length : 0;
 }
 
 function inp(error: string) {

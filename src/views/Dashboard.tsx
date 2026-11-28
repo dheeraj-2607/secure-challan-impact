@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
-  getVisibleChallans, checkOverdue, saveChallan,
+  getVisibleChallans, getUserCaseRole, claimInvitation, checkOverdue, saveChallan,
   type Challan, type ChallanStatus, type User,
   STATUS_LABELS, STATUS_COLORS,
 } from '../lib/store';
@@ -37,7 +37,7 @@ function deadlineLabel(deadline: string, status: ChallanStatus) {
 }
 
 const ALL_STATUSES: ChallanStatus[] = [
-  'DRAFT', 'AWAITING_CONFIRMATION', 'ACTIVE', 'UNDER_RESOLUTION',
+  'DRAFT', 'AWAITING_CONFIRMATION', 'CHANGE_REQUESTED', 'ACTIVE', 'UNDER_RESOLUTION',
   'OVERDUE', 'ESCALATED', 'RESOLVED', 'CLOSED',
 ];
 
@@ -45,6 +45,9 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
   const [challans, setChallans] = useState<Challan[]>([]);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<ChallanStatus | 'ALL'>('ALL');
+  const [showIdEntry, setShowIdEntry] = useState(false);
+  const [challanId, setChallanId] = useState('');
+  const [idError, setIdError] = useState('');
 
   useEffect(() => {
     const all = getVisibleChallans(user).map(c => {
@@ -71,6 +74,20 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
     overdue: challans.filter(c => c.status === 'OVERDUE').length,
     resolved: challans.filter(c => ['RESOLVED', 'CLOSED'].includes(c.status)).length,
   };
+  const isAdmin = user.permissions.includes('admin');
+  const isReviewer = user.permissions.includes('reviewer');
+
+  const retrieveChallan = () => {
+    setIdError('');
+    const result = claimInvitation(challanId, user);
+    if (!result.ok) {
+      setIdError(result.error);
+      return;
+    }
+    setChallanId('');
+    setShowIdEntry(false);
+    onView(result.challan.id);
+  };
 
   return (
     <div className="min-h-full bg-slate-50 flex flex-col">
@@ -86,16 +103,14 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
         </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">
-              <span className="text-xs text-blue-200">{user.name}</span>
-              <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${
-                user.role === 'admin' ? 'bg-amber-400/20 text-amber-300' :
-                user.role === 'provider' ? 'bg-emerald-400/20 text-emerald-300' :
-                'bg-blue-400/20 text-blue-200'
-              }`}>
-                {user.role === 'provider' ? 'Provider' : user.role === 'admin' ? 'Admin' : 'Customer'}
+            <span className="text-xs text-blue-200">{user.name}</span>
+            {(isAdmin || isReviewer) && (
+              <span className="text-xs px-1.5 py-0.5 rounded font-medium bg-amber-400/20 text-amber-300">
+                {isAdmin ? 'Admin' : 'Reviewer'}
               </span>
-            </div>
-          {user.role === 'admin' && (
+            )}
+          </div>
+          {isAdmin && (
             <button onClick={onAdmin} className="text-xs bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded transition-colors">
               Admin
             </button>
@@ -136,8 +151,13 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
               className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1e3a5f] focus:border-transparent bg-white"
             />
           </div>
-          {user.role === 'customer' && (
-            <button
+          <button
+              onClick={() => { setShowIdEntry(v => !v); setIdError(''); }}
+              className="flex items-center justify-center gap-2 px-4 py-2 border border-slate-300 bg-white hover:border-[#1e3a5f] text-slate-700 text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            >
+              Enter Access ID
+          </button>
+          <button
               onClick={onCreate}
               className="flex items-center gap-2 px-4 py-2 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
             >
@@ -145,9 +165,31 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
               </svg>
               New Challan
-            </button>
-          )}
+          </button>
         </div>
+
+        {showIdEntry && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
+            <div className="text-sm font-semibold text-slate-800">Retrieve a challan invitation</div>
+            <p className="text-xs text-slate-500 mt-1 mb-3">Enter the 5-character Access ID shared by the customer. Only invitations addressed to your account can be opened.</p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                autoFocus
+                type="text"
+                maxLength={5}
+                value={challanId}
+                onChange={e => { setChallanId(e.target.value.toUpperCase()); setIdError(''); }}
+                onKeyDown={e => e.key === 'Enter' && retrieveChallan()}
+                placeholder="e.g. K7M2Q"
+                className={`flex-1 px-3 py-2.5 rounded-lg border font-mono tracking-widest uppercase text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1e3a5f] focus:border-transparent ${idError ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
+              />
+              <button onClick={retrieveChallan} className="px-4 py-2.5 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors">
+                Retrieve
+              </button>
+            </div>
+            {idError && <p className="text-xs text-red-600 mt-2">{idError}</p>}
+          </div>
+        )}
 
         {/* Status filter tabs */}
         <div className="flex gap-1.5 flex-wrap">
@@ -175,21 +217,13 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
           <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
             {challans.length === 0 ? (
               <>
-                <div className="text-slate-500 text-sm font-medium mb-1">
-                  {user.role === 'provider'
-                    ? 'No challans assigned to you yet'
-                    : 'No challans yet'}
-                </div>
+                <div className="text-slate-500 text-sm font-medium mb-1">No challans yet</div>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                  {user.role === 'provider'
-                    ? 'Challans appear here when a customer files one against your registered phone or email.'
-                    : 'File a challan to create a time-bound record for a service dispute.'}
+                  Create a challan or accept an invitation sent to your account email.
                 </p>
-                {user.role === 'customer' && (
-                  <button onClick={onCreate} className="mt-4 text-sm text-[#1e3a5f] hover:underline font-medium">
-                    Create your first challan
-                  </button>
-                )}
+                <button onClick={onCreate} className="mt-4 text-sm text-[#1e3a5f] hover:underline font-medium">
+                  Create your first challan
+                </button>
               </>
             ) : (
               <div className="text-slate-400 text-sm">No results match your search or filter</div>
@@ -208,10 +242,15 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="font-mono text-xs text-slate-400">{c.id}</span>
+                        <span className="font-mono text-xs text-slate-400">SAC ID: {c.id}</span>
                         <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${STATUS_COLORS[c.status]}`}>
                           {STATUS_LABELS[c.status]}
                         </span>
+                        {getUserCaseRole(c, user) && (
+                          <span className="text-xs text-slate-500">
+                            You: {getUserCaseRole(c, user) === 'customer' ? 'Customer' : 'Service Provider'}
+                          </span>
+                        )}
                       </div>
                       <div className="text-sm font-semibold text-slate-800 group-hover:text-[#1e3a5f] truncate">
                         {c.title}

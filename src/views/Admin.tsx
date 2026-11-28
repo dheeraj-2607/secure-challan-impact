@@ -1,19 +1,21 @@
 import { useState, useEffect } from 'react';
 import {
-  getChallans, saveChallans, checkOverdue,
-  type Challan, type ChallanStatus,
+  getChallans, saveChallans, checkOverdue, getStoredUsers, updateUserPermissions,
+  type Challan, type ChallanStatus, type StoredUser, type User, type AccountPermission,
   STATUS_LABELS, STATUS_COLORS,
 } from '../lib/store';
 
 interface Props {
+  user: User;
   onBack: () => void;
   onView: (id: string) => void;
 }
 
-export default function Admin({ onBack, onView }: Props) {
+export default function Admin({ user, onBack, onView }: Props) {
   const [challans, setChallans] = useState<Challan[]>([]);
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<ChallanStatus | 'ALL'>('ALL');
+  const [users, setUsers] = useState<StoredUser[]>([]);
 
   useEffect(() => {
     const all = getChallans().map(c => {
@@ -22,6 +24,7 @@ export default function Admin({ onBack, onView }: Props) {
     });
     saveChallans(all);
     setChallans(all);
+    setUsers(getStoredUsers());
   }, []);
 
   const clearAll = () => {
@@ -29,6 +32,15 @@ export default function Admin({ onBack, onView }: Props) {
     localStorage.removeItem('sc_challans');
     localStorage.removeItem('sc_counter');
     setChallans([]);
+  };
+
+  const togglePermission = (account: StoredUser, permission: AccountPermission) => {
+    if (account.email === user.email && permission === 'admin') return;
+    const permissions = account.permissions.includes(permission)
+      ? account.permissions.filter(p => p !== permission)
+      : [...account.permissions, permission];
+    updateUserPermissions(account.email, permissions);
+    setUsers(getStoredUsers());
   };
 
   const filtered = challans.filter(c => {
@@ -47,7 +59,7 @@ export default function Admin({ onBack, onView }: Props) {
   }, {} as Record<string, number>);
 
   const statuses: ChallanStatus[] = [
-    'DRAFT', 'AWAITING_CONFIRMATION', 'ACTIVE', 'UNDER_RESOLUTION',
+    'DRAFT', 'AWAITING_CONFIRMATION', 'CHANGE_REQUESTED', 'ACTIVE', 'UNDER_RESOLUTION',
     'OVERDUE', 'ESCALATED', 'RESOLVED', 'CLOSED',
   ];
 
@@ -71,6 +83,31 @@ export default function Admin({ onBack, onView }: Props) {
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-5">
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <div className="text-xs text-slate-500 uppercase tracking-wide font-medium mb-3">Account Permissions</div>
+          <div className="space-y-2">
+            {users.map(account => (
+              <div key={account.id} className="flex flex-col sm:flex-row sm:items-center gap-2 p-3 rounded-lg bg-slate-50">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-medium text-slate-800">{account.name}</div>
+                  <div className="text-xs text-slate-500 truncate">{account.email}</div>
+                </div>
+                {(['admin', 'reviewer'] as AccountPermission[]).map(permission => (
+                  <label key={permission} className="flex items-center gap-2 text-xs text-slate-600 capitalize">
+                    <input
+                      type="checkbox"
+                      checked={account.permissions.includes(permission)}
+                      disabled={account.email === user.email && permission === 'admin'}
+                      onChange={() => togglePermission(account, permission)}
+                      className="accent-[#1e3a5f]"
+                    />
+                    {permission}
+                  </label>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
         {/* Summary cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
@@ -132,7 +169,7 @@ export default function Admin({ onBack, onView }: Props) {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50">
-                    {['Challan ID', 'Title', 'Filed By', 'Respondent', 'Amount', 'Status', 'Deadline'].map(h => (
+                    {['SAC ID', 'Title', 'Filed By', 'Respondent', 'Amount', 'Status', 'Deadline'].map(h => (
                       <th key={h} className="text-left px-4 py-2.5 text-xs font-semibold text-slate-500 uppercase tracking-wide whitespace-nowrap">
                         {h}
                       </th>
