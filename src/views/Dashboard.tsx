@@ -1,9 +1,22 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect } from "react";
+
 import {
-  getVisibleChallans, getUserCaseRole, claimInvitation, checkOverdue, saveChallan,
-  type Challan, type ChallanStatus, type User,
-  STATUS_LABELS, STATUS_COLORS,
-} from '../lib/store';
+  getUserCaseRole,
+  checkOverdue,
+  type Challan,
+  type ChallanStatus,
+  type User,
+  STATUS_LABELS,
+  STATUS_COLORS,
+} from "../lib/store";
+
+import { listMyChallans } from "../lib/challans";
+import {
+  lookupInvitation,
+  respondToInvitation,
+  type InvitationPreview,
+  type ProviderAction,
+} from "../lib/invitations";
 
 interface Props {
   user: User;
@@ -34,11 +47,24 @@ function deadlineLabel(deadline: string, status: ChallanStatus) {
   const h = Math.floor((diff % 86400000) / 3600000);
   if (d === 0) return { text: `${h}h left`, cls: h < 6 ? 'text-red-500' : 'text-amber-600' };
   return { text: `${d}d ${h}h left`, cls: d < 2 ? 'text-amber-600' : 'text-slate-500' };
+  if (
+  ["RESOLVED", "CLOSED", "DRAFT", "DECLINED"].includes(status)
+) {
+  return null;
+}
 }
 
 const ALL_STATUSES: ChallanStatus[] = [
-  'DRAFT', 'AWAITING_CONFIRMATION', 'CHANGE_REQUESTED', 'ACTIVE', 'UNDER_RESOLUTION',
-  'OVERDUE', 'ESCALATED', 'RESOLVED', 'CLOSED',
+  "DRAFT",
+  "AWAITING_CONFIRMATION",
+  "CHANGE_REQUESTED",
+  "ACTIVE",
+  "UNDER_RESOLUTION",
+  "OVERDUE",
+  "ESCALATED",
+  "RESOLVED",
+  "CLOSED",
+  "DECLINED",
 ];
 
 export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, refreshKey }: Props) {
@@ -48,15 +74,46 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
   const [showIdEntry, setShowIdEntry] = useState(false);
   const [challanId, setChallanId] = useState('');
   const [idError, setIdError] = useState('');
+  const [isRetrieving, setIsRetrieving] = useState(false);
 
-  useEffect(() => {
-    const all = getVisibleChallans(user).map(c => {
-      const updated = checkOverdue(c);
-      if (updated.status !== c.status) saveChallan(updated);
-      return updated;
-    });
-    setChallans(all);
-  }, [refreshKey, user]);
+  const [preview, setPreview] =
+    useState<InvitationPreview | null>(null);
+
+  const [isResponding, setIsResponding] = useState(false);
+
+  const [responseMessage, setResponseMessage] = useState("");
+
+  const [responseError, setResponseError] = useState("");
+
+  const [responseSuccess, setResponseSuccess] = useState("");
+
+useEffect(() => {
+  let isActive = true;
+
+  async function loadChallans() {
+    try {
+      const data = await listMyChallans();
+
+      if (isActive) {
+        const updated = data.map(challan =>
+          checkOverdue(challan)
+        );
+
+        setChallans(updated);
+      }
+
+    } catch (error) {
+      console.error("Dashboard loading failed:", error);
+    }
+  }
+
+  loadChallans();
+
+  return () => {
+    isActive = false;
+  };
+
+}, [refreshKey, user.id]);
 
   const filtered = challans.filter(c => {
     const matchSearch = !search ||
@@ -77,17 +134,98 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
   const isAdmin = user.permissions.includes('admin');
   const isReviewer = user.permissions.includes('reviewer');
 
-  const retrieveChallan = () => {
-    setIdError('');
-    const result = claimInvitation(challanId, user);
-    if (!result.ok) {
-      setIdError(result.error);
+  const retrieveChallan = async () => {
+    setIdError("");
+    setPreview(null);
+    setResponseError("");
+    setResponseSuccess("");
+
+    if (challanId.trim().length !== 5) {
+      setIdError("Enter the complete 5-character Access ID.");
       return;
     }
-    setChallanId('');
-    setShowIdEntry(false);
-    onView(result.challan.id);
+
+    try {
+      setIsRetrieving(true);
+
+      const result = await lookupInvitation(challanId);
+
+      setPreview(result);
+
+    } catch (error) {
+
+      setIdError(
+        error instanceof Error
+          ? error.message
+          : "Unable to retrieve invitation."
+      );
+
+    } finally {
+      setIsRetrieving(false);
+    }
   };
+  const handleProviderResponse = async (
+  action: ProviderAction
+) => {
+
+  if (!preview || isResponding) return;
+
+  setResponseError("");
+  setResponseSuccess("");
+
+  if (
+    action === "REQUEST_CHANGES" &&
+    !responseMessage.trim()
+  ) {
+    setResponseError(
+      "Please explain the changes required."
+    );
+    return;
+  }
+
+  if (responseMessage.trim().length > 500) {
+    setResponseError(
+      "Message cannot exceed 500 characters."
+    );
+    return;
+  }
+
+  try {
+
+    setIsResponding(true);
+
+    const result = await respondToInvitation(
+      preview.id,
+      action,
+      responseMessage
+    );
+
+    setResponseSuccess(result.message || "Response submitted.");
+
+    const completedId = preview.id;
+
+    setPreview(null);
+    setChallanId("");
+    setResponseMessage("");
+    setShowIdEntry(false);
+
+    if (action === "ACCEPT") {
+      // The provider is now an authorized participant.
+      onView(completedId);
+    }
+
+  } catch (error) {
+
+    setResponseError(
+      error instanceof Error
+        ? error.message
+        : "Unable to submit your response."
+    );
+
+  } finally {
+    setIsResponding(false);
+  }
+};
 
   return (
     <div className="min-h-full bg-slate-50 flex flex-col">
@@ -167,7 +305,11 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
               New Challan
           </button>
         </div>
-
+        {responseSuccess && (
+          <div className="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-700">
+            {responseSuccess}
+          </div>
+        )}
         {showIdEntry && (
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4">
             <div className="text-sm font-semibold text-slate-800">Retrieve a challan invitation</div>
@@ -183,11 +325,130 @@ export default function Dashboard({ user, onView, onCreate, onAdmin, onLogout, r
                 placeholder="e.g. K7M2Q"
                 className={`flex-1 px-3 py-2.5 rounded-lg border font-mono tracking-widest uppercase text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1e3a5f] focus:border-transparent ${idError ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
               />
-              <button onClick={retrieveChallan} className="px-4 py-2.5 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors">
-                Retrieve
+              <button
+                type="button"
+                onClick={retrieveChallan}
+                disabled={isRetrieving}
+                className="px-4 py-2.5 bg-[#1e3a5f] hover:bg-[#152d4a] disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
+              >
+                {isRetrieving ? "Verifying..." : "Retrieve"}
               </button>
             </div>
             {idError && <p className="text-xs text-red-600 mt-2">{idError}</p>}
+            {preview && (
+              <div className="mt-4 border border-slate-200 rounded-xl p-4 space-y-4">
+                <div>
+                  <span className="text-xs text-emerald-700 font-medium">
+                    INVITATION VERIFIED
+                  </span>
+
+                  <h3 className="text-lg font-semibold text-slate-800 mt-1">
+                    {preview.title}
+                  </h3>
+
+                  <p className="text-xs text-slate-500 font-mono mt-1">
+                    SAC ID: {preview.id}
+                  </p>
+                </div>
+
+                <div className="bg-slate-50 rounded-lg p-3 space-y-2">
+                  <div>
+                    <p className="text-xs text-slate-500">Customer</p>
+                    <p className="text-sm font-medium text-slate-800">
+                      {preview.creator_name}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-xs text-slate-500">Service description</p>
+                    <p className="text-sm text-slate-700">
+                      {preview.description}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <p className="text-xs text-slate-500">Amount</p>
+                      <p className="text-sm font-semibold text-slate-800">
+                        {preview.currency}{Number(preview.amount).toLocaleString()}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs text-slate-500">Expected deadline</p>
+                      <p className="text-sm font-semibold text-slate-800">
+                        {new Date(preview.deadline).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Response message (optional for acceptance)
+                  </label>
+
+                  <textarea
+                    value={responseMessage}
+                    onChange={(e) => setResponseMessage(e.target.value)}
+                    maxLength={500}
+                    rows={3}
+                    placeholder="Explain why you are requesting changes or declining..."
+                    className="w-full border border-slate-300 rounded-lg p-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]"
+                  />
+
+                  <p className="text-xs text-slate-400 text-right">
+                    {responseMessage.length}/500
+                  </p>
+                </div>
+
+                {responseError && (
+                  <p className="text-sm text-red-600">
+                    {responseError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={isResponding}
+                    onClick={() => handleProviderResponse("ACCEPT")}
+                    className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-medium py-2.5 rounded-lg"
+                  >
+                    Accept
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isResponding}
+                    onClick={() => handleProviderResponse("REQUEST_CHANGES")}
+                    className="bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium py-2.5 rounded-lg"
+                  >
+                    Request Changes
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isResponding}
+                    onClick={() => handleProviderResponse("DECLINE")}
+                    className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-medium py-2.5 rounded-lg"
+                  >
+                    Decline
+                  </button>
+                </div>
+
+                {isResponding && (
+                  <p className="text-xs text-slate-500 text-center">
+                    Submitting your response...
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {responseSuccess && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+            {responseSuccess}
           </div>
         )}
 

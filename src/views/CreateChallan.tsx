@@ -1,5 +1,13 @@
-import { useState } from 'react';
-import { generateId, generateAccessId, saveChallan, pushEvent, findStoredUser, normalize, isEmail, type User, type Challan } from '../lib/store';
+import { useState } from "react";
+
+import {
+  normalize,
+  isEmail,
+  type User,
+} from "../lib/store";
+
+import { createChallan } from "../lib/challans";
+
 
 interface Props {
   user: User;
@@ -7,7 +15,27 @@ interface Props {
   onBack: () => void;
 }
 
-export default function CreateChallan({ user, onCreated, onBack }: Props) {
+
+
+export default function CreateChallan({
+  user,
+  onCreated,
+  onCancel,
+}: {
+  user: User;
+  onCreated: (id: string) => void;
+  onCancel: () => void;
+}) {
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [submitError, setSubmitError] = useState("");
+
+  const [createdResult, setCreatedResult] = useState<{
+    id: string;
+    accessId: string;
+  } | null>(null);
+  
   const [form, setForm] = useState({
     serviceDetails: '',
     description: '',
@@ -42,48 +70,57 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
     return Object.keys(e).length === 0;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!validate()) return;
+  const handleSubmit = async (e: React.FormEvent) => {
+  e.preventDefault();
 
-    const id = generateId();
-    const accessId = generateAccessId();
-    const now = new Date().toISOString();
-    const providerEmail = normalize(form.providerEmail);
-    const provider = findStoredUser(providerEmail);
-    let c: Challan = {
-      id,
-      accessId,
+  setSubmitError("");
+
+  if (isSubmitting) return;
+
+  if (!validate()) return;
+
+  try {
+    setIsSubmitting(true);
+
+    const result = await createChallan({
       title: form.serviceDetails.trim(),
-      category: 'Service Dispute',
+
       description: form.description.trim(),
-      amount: form.amount ? Number(form.amount) : 0,
-      currency: '₹',
-      creatorId: user.id,
-      creatorName: user.name,
-      creatorIdentifier: user.identifier,
-      creatorRole: 'customer',
-      responderName: provider?.name || 'Service Provider',
-      responderIdentifier: providerEmail,
-      responderRole: 'provider',
-      invitationExpiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
-      status: 'AWAITING_CONFIRMATION',
+
+      amount: form.amount.trim()
+        ? Number(form.amount)
+        : null,
+
+      providerEmail: normalize(form.providerEmail),
+
       deadline: form.deadline,
-      evidence: [],
-      events: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    c = pushEvent(c, user.name, 'CREATED',
-      `Customer created the challan and invited the service provider to review it.`);
-    saveChallan(c);
-    onCreated(id);
-  };
+    });
+
+    // Keep the raw Access ID only in component memory.
+    // It is not saved in localStorage or sessionStorage.
+    setCreatedResult({
+      id: result.challan.id,
+      accessId: result.accessId,
+    });
+
+  } catch (error) {
+    console.error(error);
+
+    setSubmitError(
+      error instanceof Error
+        ? error.message
+        : "Unable to create challan. Please try again."
+    );
+
+  } finally {
+    setIsSubmitting(false);
+  }
+};
 
   return (
     <div className="min-h-full bg-slate-50 flex flex-col">
       <header className="bg-[#1e3a5f] text-white px-4 py-3 flex items-center gap-3">
-        <button onClick={onBack} className="p-1 hover:bg-white/10 rounded transition-colors">
+        <button onClick={onCancel} className="p-1 hover:bg-white/10 rounded transition-colors">
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
@@ -107,6 +144,62 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
             Add the essentials below. Most customers finish this form in 5–10 minutes.
           </p>
 
+          {createdResult ? (
+            <div className="space-y-5">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                <h2 className="font-semibold text-emerald-800">
+                  Challan created successfully!
+                </h2>
+                <p className="text-sm text-emerald-700 mt-1">
+                  Your Service Assurance Challan has been saved.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-4 space-y-3">
+                <div>
+                  <label className="text-xs text-slate-500">
+                    Service Assurance Challan ID
+                  </label>
+                  <div className="font-mono text-sm font-semibold break-all">
+                    {createdResult.id}
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-200 pt-3">
+                  <label className="text-xs text-slate-500">
+                    Five-character Access ID
+                  </label>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="font-mono text-xl font-bold tracking-widest text-[#1e3a5f]">
+                      {createdResult.accessId}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard.writeText(createdResult.accessId)}
+                      className="text-sm text-[#1e3a5f] hover:underline"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-amber-50 border border-amber-200 p-3">
+                <p className="text-xs text-amber-800">
+                  Share this Access ID only with the intended Service Provider.
+                  It will not be displayed again after leaving this screen.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onCreated(createdResult.id)}
+                className="w-full py-2.5 px-4 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg"
+              >
+                Open Challan
+              </button>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             <Field label="Service details" error={errors.serviceDetails} required>
               <input
@@ -167,22 +260,29 @@ export default function CreateChallan({ user, onCreated, onBack }: Props) {
               />
             </Field>
 
+            {submitError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                {submitError}
+              </div>
+            )}
+
             <div className="flex gap-3 pt-2">
               <button
                 type="button"
-                onClick={onBack}
+                onClick={onCancel}
                 className="flex-1 py-2.5 px-4 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 px-4 bg-[#1e3a5f] hover:bg-[#152d4a] text-white text-sm font-medium rounded-lg transition-colors"
-              >
-                Create Challan
+                disabled={isSubmitting}
+                className="flex-1 py-2.5 px-4 bg-[#1e3a5f] hover:bg-[#152d4a] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium rounded-lg transition-colors">
+                {isSubmitting ? "Creating..." : "Create Challan"}
               </button>
             </div>
           </form>
+          )}
         </div>
       </main>
     </div>

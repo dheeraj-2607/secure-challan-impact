@@ -1,8 +1,18 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  getChallan, saveChallan, canAccessChallan, checkOverdue, pushEvent,
-  getUserCaseRole, type Challan, type User, STATUS_LABELS, STATUS_COLORS,
-} from '../lib/store';
+  saveChallan,
+  canAccessChallan,
+  checkOverdue,
+  pushEvent,
+  getUserCaseRole,
+  type Challan,
+  type User,
+  STATUS_LABELS,
+  STATUS_COLORS,
+} from "../lib/store";
+
+import { getChallanById } from "../lib/challans";
+import { reviseChallan } from "../lib/invitations";
 
 interface Props {
   id: string;
@@ -35,19 +45,22 @@ function fmt(iso: string) {
 }
 
 const ACTION_EVENT_LABELS: Record<string, string> = {
-  CREATED: 'Challan Created',
-  ACCEPTED: 'Accepted by Responder',
-  REJECTED: 'Rejected by Responder',
-  CHANGE_REQUESTED: 'Changes Requested',
-  RESUBMITTED: 'Invitation Resubmitted',
-  EVIDENCE_ADDED: 'Evidence Added',
-  UNDER_RESOLUTION: 'Marked Under Resolution',
-  RESOLUTION_SUBMITTED: 'Resolution Submitted',
-  RESOLVED: 'Resolved — Confirmed',
-  ESCALATED: 'Escalated to Admin',
-  CLOSED: 'Case Closed',
-  OVERDUE: 'Marked Overdue',
-  NOTE: 'Note Added',
+  CREATED: "Challan Created",
+
+  PROVIDER_ACCEPTED: "Accepted by Service Provider",
+  PROVIDER_DECLINED: "Declined by Service Provider",
+  PROVIDER_REQUESTED_CHANGES: "Changes Requested",
+
+  INVITATION_RESUBMITTED: "Invitation Resubmitted",
+
+  EVIDENCE_ADDED: "Evidence Added",
+  UNDER_RESOLUTION: "Marked Under Resolution",
+  RESOLUTION_SUBMITTED: "Resolution Submitted",
+  RESOLVED: "Resolved — Confirmed",
+  ESCALATED: "Escalated to Admin",
+  CLOSED: "Case Closed",
+  OVERDUE: "Marked Overdue",
+  NOTE: "Note Added",
 };
 
 export default function ChallanDetail({ id, user, onBack }: Props) {
@@ -56,18 +69,49 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
   const [updateNote, setUpdateNote] = useState('');
   const [toast, setToast] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
+  const [showRevisionForm, setShowRevisionForm] = useState(false);
 
-  const load = useCallback(() => {
-    const c = getChallan(id);
-    if (!c) return;
+  const [revisionTitle, setRevisionTitle] = useState("");
+
+  const [revisionDescription, setRevisionDescription] = useState("");
+
+  const [revisionAmount, setRevisionAmount] = useState("");
+
+  const [revisionDeadline, setRevisionDeadline] = useState("");
+
+  const [revisionAccessId, setRevisionAccessId] = useState("");
+
+  const [revisionError, setRevisionError] = useState("");
+
+  const [isRevising, setIsRevising] = useState(false);
+
+  const load = useCallback(async () => {
+
+  setAccessDenied(false);
+
+  try {
+    const c = await getChallanById(id);
+
+    if (!c) {
+      setChallan(null);
+      return;
+    }
+
     if (!canAccessChallan(c, user)) {
       setAccessDenied(true);
       return;
     }
+
     const updated = checkOverdue(c);
-    if (updated.status !== c.status) saveChallan(updated);
+
     setChallan(updated);
-  }, [id, user]);
+
+  } catch (error) {
+    console.error("Unable to load challan:", error);
+    setChallan(null);
+  }
+
+}, [id, user]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -75,6 +119,50 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
     setToast(msg);
     setTimeout(() => setToast(''), 2500);
   };
+  const handleRevision = async (
+  e: React.FormEvent<HTMLFormElement>
+) => {
+
+  e.preventDefault();
+
+  if (!challan || isRevising) return;
+
+  setRevisionError("");
+  setRevisionAccessId("");
+
+  try {
+
+    setIsRevising(true);
+
+    const result = await reviseChallan({
+      challanId: challan.id,
+      title: revisionTitle,
+      description: revisionDescription,
+      amount: revisionAmount.trim()
+        ? Number(revisionAmount)
+        : null,
+      deadline: revisionDeadline,
+    });
+
+    setRevisionAccessId(result.accessId);
+    setShowRevisionForm(false);
+
+    await load();
+
+    showToast("Challan revised and invitation regenerated.");
+
+  } catch (error) {
+
+    setRevisionError(
+      error instanceof Error
+        ? error.message
+        : "Unable to revise challan."
+    );
+
+  } finally {
+    setIsRevising(false);
+  }
+};
 
   const applyTransition = (action: string, newStatus: Challan['status'], note?: string) => {
     if (!challan) return;
@@ -177,8 +265,130 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-5 grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Left column — details */}
         <div className="lg:col-span-2 space-y-4">
-          {isCreator && ['AWAITING_CONFIRMATION', 'CHANGE_REQUESTED'].includes(challan.status) && (
-            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+          {isCreator &&
+            challan.status === 'CHANGE_REQUESTED' &&
+            challan.providerResponseMessage && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                <div className="text-xs font-semibold text-amber-800">
+                  PROVIDER REQUESTED CHANGES
+                </div>
+                <p className="mt-2 text-sm text-amber-900">
+                  {challan.providerResponseMessage}
+                </p>
+              </div>
+            )}
+
+          {isCreator && challan.status === "CHANGE_REQUESTED" && (
+            <button
+              type="button"
+              onClick={() => {
+                setRevisionTitle(challan.title);
+                setRevisionDescription(challan.description);
+                setRevisionAmount(String(challan.amount || ""));
+                setRevisionDeadline("");
+                setShowRevisionForm(true);
+              }}
+              className="rounded-lg bg-[#1e3a5f] px-4 py-2 text-sm font-medium text-white"
+            >
+              Revise and Resend Invitation
+            </button>
+          )}
+
+          {showRevisionForm && (
+            <form
+              onSubmit={handleRevision}
+              className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4"
+            >
+              <h3 className="font-semibold text-slate-800">Revise Challan</h3>
+
+              <input
+                required
+                maxLength={120}
+                value={revisionTitle}
+                onChange={e => setRevisionTitle(e.target.value)}
+                placeholder="Service details"
+                className="w-full rounded-lg border p-2 text-sm"
+              />
+
+              <textarea
+                required
+                rows={3}
+                value={revisionDescription}
+                onChange={e => setRevisionDescription(e.target.value)}
+                placeholder="Description (maximum 50 words)"
+                className="w-full rounded-lg border p-2 text-sm"
+              />
+
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={revisionAmount}
+                onChange={e => setRevisionAmount(e.target.value)}
+                placeholder="Amount"
+                className="w-full rounded-lg border p-2 text-sm"
+              />
+
+              <input
+                required
+                type="date"
+                min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                value={revisionDeadline}
+                onChange={e => setRevisionDeadline(e.target.value)}
+                className="w-full rounded-lg border p-2 text-sm"
+              />
+
+              {revisionError && (
+                <p className="text-sm text-red-600">{revisionError}</p>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={isRevising}
+                  className="rounded-lg bg-[#1e3a5f] px-4 py-2 text-sm text-white disabled:opacity-50"
+                >
+                  {isRevising ? "Resubmitting..." : "Resubmit"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowRevisionForm(false)}
+                  className="rounded-lg border px-4 py-2 text-sm"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+          {revisionAccessId && (
+              <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                <p className="text-sm font-semibold text-emerald-800">
+                  New invitation created
+                </p>
+
+                <p className="mt-2 font-mono text-xl font-bold tracking-widest text-emerald-900">
+                  {revisionAccessId}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard.writeText(revisionAccessId)}
+                  className="mt-2 text-sm text-emerald-800 underline"
+                >
+                  Copy new Access ID
+                </button>
+
+                <p className="mt-2 text-xs text-emerald-800">
+                  Share this new code with the same intended Service Provider.
+                  The previous code is no longer valid.
+                </p>
+              </div>
+            )}
+
+          {isCreator &&
+            !!challan.accessId &&
+            ['AWAITING_CONFIRMATION', 'CHANGE_REQUESTED'].includes(challan.status) && (            <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
               <div className="text-xs font-semibold text-blue-700 uppercase tracking-wide">Share the Challan Access ID</div>
               <p className="text-xs text-blue-700/80 mt-1">
                 Send it only to {challan.responderName}.
@@ -194,6 +404,7 @@ export default function ChallanDetail({ id, user, onBack }: Props) {
               <div className="mt-2 text-xs text-blue-700/70">SAC record ID: <span className="font-mono">{challan.id}</span></div>
             </div>
           )}
+        
 
           {/* Deadline countdown */}
           <div className={`rounded-xl border p-4 ${

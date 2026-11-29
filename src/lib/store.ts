@@ -116,15 +116,16 @@ export const clearSession = () => localStorage.removeItem(SESSION_KEY);
 // ── Challans ──
 
 export type ChallanStatus =
-  | 'DRAFT'
-  | 'AWAITING_CONFIRMATION'
-  | 'CHANGE_REQUESTED'
-  | 'ACTIVE'
-  | 'UNDER_RESOLUTION'
-  | 'OVERDUE'
-  | 'ESCALATED'
-  | 'RESOLVED'
-  | 'CLOSED';
+  | "DRAFT"
+  | "AWAITING_CONFIRMATION"
+  | "CHANGE_REQUESTED"
+  | "ACTIVE"
+  | "UNDER_RESOLUTION"
+  | "OVERDUE"
+  | "ESCALATED"
+  | "RESOLVED"
+  | "CLOSED"
+  | "DECLINED";
 
 export interface ChallanEvent {
   timestamp: string;
@@ -157,6 +158,7 @@ export interface Challan {
   events: ChallanEvent[];
   createdAt: string;
   updatedAt: string;
+  providerResponseMessage?: string;
 }
 
 export const getChallans = (): Challan[] => {
@@ -300,6 +302,7 @@ export const STATUS_LABELS: Record<ChallanStatus, string> = {
   ESCALATED: 'Escalated',
   RESOLVED: 'Resolved',
   CLOSED: 'Closed',
+  DECLINED: 'Declined',
 };
 
 export const STATUS_COLORS: Record<ChallanStatus, string> = {
@@ -312,6 +315,7 @@ export const STATUS_COLORS: Record<ChallanStatus, string> = {
   ESCALATED: 'bg-orange-50 text-orange-700 border-orange-200',
   RESOLVED: 'bg-teal-50 text-teal-700 border-teal-200',
   CLOSED: 'bg-slate-100 text-slate-500 border-slate-200',
+  DECLINED: "bg-red-50 text-red-700 border-red-200",
 };
 
 export const CATEGORIES = [
